@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Smooth Endless Racer</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-touch-callout: none;
+        }
+        body {
+            background: #111;
+            font-family: Arial, sans-serif;
+            overflow: hidden;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            touch-action: none; /* Disables double-tap zoom & scrolling glitches */
+        }
+        #gameContainer {
+            position: relative;
+            width: 100%;
+            max-width: 450px;
+            height: 100vh;
+            background: #222;
+            overflow: hidden;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            background: #1e1e1e;
+        }
+        .ui-panel {
+            position: absolute;
+            top: 15px;
+            left: 15px;
+            right: 15px;
+            display: flex;
+            justify-content: space-between;
+            color: white;
+            font-size: 18px;
+            font-weight: bold;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.8);
+            pointer-events: none;
+            z-index: 10;
+        }
+        #turnAlert {
+            position: absolute;
+            top: 70px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(255, 0, 0, 0.8);
+            color: white;
+            padding: 8px 15px;
+            border-radius: 5px;
+            font-weight: bold;
+            display: none;
+            z-index: 10;
+            animation: blink 0.5s infinite alternate;
+        }
+        @keyframes blink {
+            from { opacity: 1; } to { opacity: 0.4; }
+        }
+        /* Fixed & Solid Controls Layout */
+        .controls {
+            position: absolute;
+            bottom: 30px;
+            left: 0;
+            width: 100%;
+            display: flex;
+            justify-content: space-between;
+            padding: 0 20px;
+            z-index: 20;
+        }
+        .btn-group {
+            display: flex;
+            gap: 15px;
+        }
+        .btn {
+            width: 75px;
+            height: 75px;
+            background: rgba(255, 255, 255, 0.25);
+            border: 3px solid rgba(255, 255, 255, 0.6);
+            border-radius: 50%;
+            color: white;
+            font-size: 26px;
+            font-weight: bold;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            backdrop-filter: blur(5px);
+            touch-action: none; /* Prevents touch drops */
+            cursor: pointer;
+        }
+        .btn:active {
+            background: rgba(255, 255, 255, 0.6);
+            transform: scale(0.92);
+        }
+        #btnBoost {
+            background: rgba(255, 69, 0, 0.4);
+            border-color: #ff4500;
+        }
+        #btnBoost:active {
+            background: rgba(255, 69, 0, 0.9);
+        }
+    </style>
+</head>
+<body>
+
+<div id="gameContainer">
+    <div class="ui-panel">
+        <div id="scoreBox">Distance: 0.00 km</div>
+        <div id="speedBox">Speed: 0 km/h</div>
+    </div>
+    <div id="turnAlert">⚠️ SHARP TURN AHEAD!</div>
+    
+    <canvas id="gameCanvas"></canvas>
+
+    <!-- UI Buttons with touch-action explicitly blocked -->
+    <div class="controls">
+        <div class="btn-group">
+            <div class="btn" id="btnLeft">◀</div>
+            <div class="btn" id="btnRight">▶</div>
+        </div>
+        <div class="btn-group">
+            <div class="btn" id="btnRace">⛽</div>
+            <div class="btn" id="btnBoost">⚡</div>
+        </div>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    function resize() {
+        canvas.width = canvas.parentElement.clientWidth;
+        canvas.height = canvas.parentElement.clientHeight;
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    // Game Core Setup
+    let distance = 0;
+    let speed = 0;
+    let maxSpeed = 15;
+    let boostSpeed = 25;
+    let targetMaxSpeed = 0;
+    let accel = 0.25;
+    let decel = 0.2;
+    
+    let roadCurve = 0;
+    let currentCurve = 0;
+    let nextTurnDistance = 25;
+    let isTurning = false;
+    let turnDirection = 0;
+
+    const player = {
+        x: canvas.width / 2,
+        y: canvas.height * 0.75,
+        width: 45,
+        height: 80,
+        color: '#ff3333'
+    };
+
+    // Global Controls State Tracker
+    const keys = { left: false, right: false, race: false, boost: false };
+
+    // Traffic Mechanics
+    const trafficColors = ['#00dbff', '#ffdf00', '#ff00ff', '#00ff66'];
+    let traffic = [];
+
+    function spawnTraffic() {
+        if (traffic.length < 3) {
+            const laneX = [canvas.width * 0.23, canvas.width * 0.5, canvas.width * 0.77];
+            const randomLane = laneX[Math.floor(Math.random() * laneX.length)];
+            
+            traffic.push({
+                x: randomLane,
+                y: -100,
+                width: 43,
+                height: 75,
+                speed: Math.random() * 3 + 4,
+                color: trafficColors[Math.floor(Math.random() * trafficColors.length)]
+            });
+        }
+    }
+
+    // 🛠️ FIX: Bulletproof Touch & Keyboard Input Engine
+    function setupControls() {
+        const bindButton = (elementId, actionKey) => {
+            const btn = document.getElementById(elementId);
+            
+            // Touch Start (Instant response)
+            btn.addEventListener('touchstart', (e) => {
+                e.preventDefault(); // Stop zoom and context menus
+                keys[actionKey] = true;
+            }, { passive: false });
+
+            // Touch End
+            btn.addEventListener('touchend', (e) => {
+                e.preventDefault();
+                keys[actionKey] = false;
+            }, { passive: false });
+
+            // Touch Cancel (Safe guard if finger slides off the screen button)
+            btn.addEventListener('touchcancel', (e) => {
+                e.preventDefault();
+                keys[actionKey] = false;
+            }, { passive: false });
+
+            // Mouse support for desktop testing
+            btn.addEventListener('mousedown', () => keys[actionKey] = true);
+            btn.addEventListener('mouseup', () => keys[actionKey] = false);
+            btn.addEventListener('mouseleave', () => keys[actionKey] = false);
+        };
+
+        // Bind all interactive screen controls
+        bindButton('btnLeft', 'left');
+        bindButton('btnRight', 'right');
+        bindButton('btnRace', 'race');
+        bindButton('btnBoost', 'boost');
+
+        // Robust PC Keyboard Controls Mapping
+        window.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = true;
+            if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = true;
+            if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') keys.race = true;
+            if (e.key === 'Shift') keys.boost = true;
+        });
+        window.addEventListener('keyup', (e) => {
+            if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = false;
+            if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = false;
+            if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') keys.race = false;
+            if (e.key === 'Shift') keys.boost = false;
+        });
+    }
+    setupControls();
+
+    function resetGame() {
+        distance = 0;
+        speed = 0;
+        roadCurve = 0;
+        currentCurve = 0;
+        nextTurnDistance = 25;
+        isTurning = false;
+        traffic = [];
+        player.x = canvas.width / 2;
+        document.getElementById('turnAlert').style.display = 'none';
+        
+        // Wipe all button locks on crash
+        for (let key in keys) keys[key] = false;
+    }
+
+    let stripOffset = 0;
+    
+    function update() {
+        // Calculate Target Acceleration
+        if (keys.boost && keys.race) {
+            targetMaxSpeed = boostSpeed;
+        } else if (keys.race) {
+            targetMaxSpeed = maxSpeed;
+        } else {
+            targetMaxSpeed = 0;
+        }
+
+        if (speed < targetMaxSpeed) speed += accel;
+        else if (speed > targetMaxSpeed) speed -= decel;
+
+        if (speed < 0.1) speed = 0;
+
+        distance += (speed * 0.001);
+        stripOffset += speed;
+
+        // Curve Tracker Engine (Every 25km)
+        if (distance >= nextTurnDistance - 0.5 && !isTurning) {
+            isTurning = true;
+            document.getElementById('turnAlert').style.display = 'block';
+            turnDirection = Math.random() > 0.5 ? 2.5 : -2.5;
+        }
+
+        if (isTurning) {
+            currentCurve += (turnDirection - currentCurve) * 0.02;
+            if (distance >= nextTurnDistance + 1.2) {
+                isTurning = false;
+                document.getElementById('turnAlert').style.display = 'none';
+                nextTurnDistance += 25;
+            }
+        } else {
+            currentCurve += (0 - currentCurve) * 0.05;
+        }
+
+        roadCurve += currentCurve * (speed / maxSpeed);
+        player.x -= currentCurve * (speed / maxSpeed) * 0.45;
+
+        // Highly Responsive Lateral Steering Adjustment
+        if (keys.left) player.x -= 5.5 * (speed / maxSpeed + 0.3);
+        if (keys.right) player.x += 5.5 * (speed / maxSpeed + 0.3);
+
+        const roadBorderLeft = canvas.width * 0.12;
+        const roadBorderRight = canvas.width * 0.88;
+        if (player.x - player.width/2 < roadBorderLeft) player.x = roadBorderLeft + player.width/2;
+        if (player.x + player.width/2 > roadBorderRight) player.x = roadBorderRight - player.width/2;
+
+        if (speed > 1) spawnTraffic();
+
+        for (let i = traffic.length - 1; i >= 0; i--) {
+            let t = traffic[i];
+            t.y += (speed - t.speed);
+            t.x -= currentCurve * (speed / maxSpeed) * 0.45;
+
+            // Collision Detection
+            if (player.x - player.width/2 < t.x + t.width/2 &&
+                player.x + player.width/2 > t.x - t.width/2 &&
+                player.y - player.height/2 < t.y + t.height/2 &&
+                player.y + player.height/2 > t.y - t.height/2) {
+                
+                // Set small timeout to allow rendering before alert blocks main thread
+                setTimeout(() => {
+                    alert(`💥 CRASHED! Total Distance Covered: ${distance.toFixed(2)} km`);
+                    resetGame();
+                }, 10);
+                return;
+            }
+
+            if (t.y > canvas.height + 100 || t.y < -200) {
+                traffic.splice(i, 1);
+            }
+        }
+
+        document.getElementById('scoreBox').innerText = `Distance: ${distance.toFixed(2)} km`;
+        document.getElementById('speedBox').innerText = `Speed: ${Math.round(speed * 10)} km/h`;
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // Grass Background
+        ctx.fillStyle = '#2d8a4e';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // Asphalt Main Track
+        ctx.fillStyle = '#3a3a3a';
+        ctx.fillRect(canvas.width * 0.1, 0, canvas.width * 0.8, canvas.height);
+
+        // Track Side Curbs
+        ctx.fillStyle = (Math.floor(stripOffset / 30) % 2 === 0) ? '#fff' : '#d9534f';
+        ctx.fillRect(canvas.width * 0.08, 0, canvas.width * 0.02, canvas.height);
+        ctx.fillRect(canvas.width * 0.90, 0, canvas.width * 0.02, canvas.height);
+
+        // Moving White Strips/Dividers
+        ctx.fillStyle = '#ffffff';
+        let step = 40;
+        let offset = stripOffset % (step * 2);
+        for (let y = -step * 2; y < canvas.height; y += step * 2) {
+            ctx.fillRect(canvas.width * 0.36, y + offset, 6, step);
+            ctx.fillRect(canvas.width * 0.63, y + offset, 6, step);
+        }
+
+        // Render Opponent Vehicles
+        traffic.forEach(t => {
+            ctx.fillStyle = t.color;
+            ctx.fillRect(t.x - t.width/2, t.y - t.height/2, t.width, t.height);
+            
+            ctx.fillStyle = '#000';
+            ctx.fillRect(t.x - t.width/2 - 3, t.y - t.height/3, 3, 15);
+            ctx.fillRect(t.x + t.width/2, t.y - t.height/3, 3, 15);
+            ctx.fillRect(t.x - t.width/2 - 3, t.y + t.height/4, 3, 15);
+            ctx.fillRect(t.x + t.width/2, t.y + t.height/4, 3, 15);
+            
+            ctx.fillStyle = '#e6ffff';
+            ctx.fillRect(t.x - t.width/2 + 5, t.y - t.height/4, t.width - 10, 12);
+        });
+
+        // Render Hero Player Vehicle
+        ctx.fillStyle = player.color;
+        ctx.fillRect(player.x - player.width/2, player.y - player.height/2, player.width, player.height);
+        
+        ctx.fillStyle = '#000';
+        ctx.fillRect(player.x - player.width/2 - 3, player.y - player.height/3, 3, 15);
+        ctx.fillRect(player.x + player.width/2, player.y - player.height/3, 3, 15);
+        ctx.fillRect(player.x - player.width/2 - 3, player.y + player.height/4, 3, 15);
+        ctx.fillRect(player.x + player.width/2, player.y + player.height/4, 3, 15);
+        
+        ctx.fillStyle = '#e6ffff';
+        ctx.fillRect(player.x - player.width/2 + 5, player.y - player.height/3 + 5, player.width - 10, 12);
+        
+        if (keys.boost && speed > maxSpeed) {
+            ctx.fillStyle = '#ff4500';
+            ctx.fillRect(player.x - 10, player.y + player.height/2, 20, Math.random() * 15 + 10);
+        }
+    }
+
+    function gameLoop() {
+        update();
+        draw();
+        requestAnimationFrame(gameLoop);
+    }
+
+    gameLoop();
+</script>
+
+</body>
+</html>
